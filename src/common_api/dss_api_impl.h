@@ -95,6 +95,11 @@ typedef struct st_dss_add_or_remove_info {
     const char *volume_name;
 } dss_add_or_remove_info_t;
 
+typedef struct st_dss_extend_volume_ack {
+    bool32 size_unchanged;
+    uint64 curr_size;
+} dss_extend_volume_ack_t;
+
 typedef struct st_dss_extend_info {
     uint64 fid;
     uint64 ftid;
@@ -207,6 +212,8 @@ typedef struct st_dss_query_hotpatch_recv_info {
 
 status_t dss_load_ctrl_sync(dss_conn_t *conn, const char *vg_name, uint32 index);
 status_t dss_add_or_remove_volume(dss_conn_t *conn, const char *vg_name, const char *volume_name, uint8 cmd);
+status_t dss_extend_volume_on_server(
+    dss_conn_t *conn, const char *vg_name, const char *volume_name, dss_extend_volume_ack_t *ack);
 status_t dss_kick_host_sync(dss_conn_t *conn, int64 kick_hostid);
 status_t dss_alloc_conn(dss_conn_t **conn);
 void dss_free_conn(dss_conn_t *conn);

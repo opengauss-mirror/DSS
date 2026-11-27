@@ -77,6 +77,8 @@ typedef enum en_dss_redo_type {
     DSS_RT_SET_FS_BLOCK_BATCH,
     DSS_RT_SET_FS_AUX_BLOCK_BATCH,
     DSS_RT_TRUNCATE_FS_BLOCK_BATCH,
+    /* Append only: type id indexes g_dss_handlers[]; never insert in the middle. */
+    DSS_RT_EXTEND_VOLUME,
 } dss_redo_type_t;
 
 // redo struct allocate file table node

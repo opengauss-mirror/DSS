@@ -1522,6 +1522,19 @@ uint32_t dss_find_volume(dss_vg_info_item_t *vg_item, const char *volume_name)
     return CM_INVALID_ID32;
 }
 
+status_t dss_check_volume_flag(dss_vg_info_item_t *vg_item)
+{
+    for (uint32_t i = 0; i < DSS_MAX_VOLUMES; i++) {
+        if (vg_item->dss_ctrl->volume.defs[i].flag == VOLUME_ADD ||
+            vg_item->dss_ctrl->volume.defs[i].flag == VOLUME_REMOVE ||
+            vg_item->dss_ctrl->volume.defs[i].flag == VOLUME_REPLACE) {
+            DSS_THROW_ERROR(ERR_DSS_VG_CHECK, vg_item->vg_name, "invalid volume flag, please execute dsscmd rollback.");
+            return CM_ERROR;
+        }
+    }
+    return CM_SUCCESS;
+}
+
 status_t dss_add_volume_core(
     dss_session_t *session, dss_vg_info_item_t *vg_item, const char *volume_name, dss_config_t *inst_cfg)
 {
@@ -1734,6 +1747,185 @@ status_t dss_remove_volume(dss_session_t *session, const char *vg_name, const ch
     LOG_RUN_INF("Succeed to delete volume:%s in vg:%s.", volume_name, vg_name);
     return status;
 }
+
+static status_t dss_check_extend_volume_size(
+    uint64 old_size, uint64 hwm, uint64 new_size, const char *volume_name, bool32 *need_extend)
+{
+    *need_extend = CM_FALSE;
+    if (new_size == DSS_INVALID_64) {
+        DSS_THROW_ERROR(ERR_DSS_VOLUME_EXTEND, volume_name, "failed to get volume size");
+        return CM_ERROR;
+    }
+    if (new_size == old_size) {
+        LOG_RUN_WAR("[VOL][EXTV] Volume %s size unchanged, current size:%llu. If the disk was enlarged, "
+                    "ensure the kernel has rescanned the device (e.g. blockdev --getsize64) before retry.",
+            volume_name, old_size);
+        return CM_SUCCESS;
+    }
+    if (new_size < old_size) {
+        DSS_THROW_ERROR(ERR_DSS_VOLUME_EXTEND, volume_name, "shrink is not supported");
+        return CM_ERROR;
+    }
+    if (new_size <= hwm) {
+        DSS_THROW_ERROR(ERR_DSS_VOLUME_EXTEND, volume_name, "new size is too small");
+        return CM_ERROR;
+    }
+    *need_extend = CM_TRUE;
+    return CM_SUCCESS;
+}
+
+static void dss_extend_volume_vg_ctrl(dss_ctrl_t *vg_ctrl, uint32 id, uint64 new_size, const char *volume_name)
+{
+    uint64 old_size = vg_ctrl->core.volume_attrs[id].size;
+    uint64 hwm = vg_ctrl->core.volume_attrs[id].hwm;
+
+    LOG_RUN_INF("[VOL][EXTV] Extend volume %s id:%u, old size:%llu, new size:%llu, hwm:%llu, old free:%llu.",
+        volume_name, id, old_size, new_size, hwm, vg_ctrl->core.volume_attrs[id].free);
+    vg_ctrl->core.volume_attrs[id].size = new_size;
+    vg_ctrl->core.volume_attrs[id].free = new_size - hwm;
+    vg_ctrl->volume.defs[id].version++;
+    vg_ctrl->core.version++;
+    vg_ctrl->volume.version++;
+}
+
+static status_t dss_extend_volume_impl(dss_session_t *session, dss_vg_info_item_t *vg_item, uint32 id,
+    const char *volume_name, bool32 *size_unchanged, uint64 *curr_size)
+{
+    dss_ctrl_t *vg_ctrl = vg_item->dss_ctrl;
+    uint64 bak_size = vg_ctrl->core.volume_attrs[id].size;
+    uint64 bak_free = vg_ctrl->core.volume_attrs[id].free;
+    uint64 bak_def_ver = vg_ctrl->volume.defs[id].version;
+    uint64 bak_core_ver = vg_ctrl->core.version;
+    uint64 bak_vol_ver = vg_ctrl->volume.version;
+
+    /* Probe size via a temp handle; do not close entry volume_handle[0] used by redo/ctrl IO. */
+    dss_volume_t tmp_volume;
+    if (dss_open_volume(volume_name, NULL, DSS_INSTANCE_OPEN_FLAG, &tmp_volume) != CM_SUCCESS) {
+        return CM_ERROR;
+    }
+    uint64 new_size = dss_get_volume_size(&tmp_volume);
+    dss_close_volume(&tmp_volume);
+
+    bool32 need_extend = CM_FALSE;
+    status_t status = dss_check_extend_volume_size(
+        vg_ctrl->core.volume_attrs[id].size, vg_ctrl->core.volume_attrs[id].hwm, new_size, volume_name, &need_extend);
+    if (status != CM_SUCCESS) {
+        return status;
+    }
+    if (curr_size != NULL) {
+        *curr_size = new_size;
+    }
+    if (!need_extend) {
+        if (size_unchanged != NULL) {
+            *size_unchanged = CM_TRUE;
+        }
+        return CM_SUCCESS;
+    }
+
+    dss_extend_volume_vg_ctrl(vg_ctrl, id, new_size, volume_name);
+
+    dss_redo_volop_t volop_redo;
+    volop_redo.volume_count = vg_ctrl->core.volume_count;
+    volop_redo.core_version = vg_ctrl->core.version;
+    volop_redo.volume_version = vg_ctrl->volume.version;
+    volop_redo.is_add = DSS_TRUE; /* unused by EXTEND replay; kept for struct layout */
+    errno_t errcode =
+        memcpy_sp(volop_redo.attr, DSS_DISK_UNIT_SIZE, &vg_ctrl->core.volume_attrs[id], sizeof(dss_volume_attr_t));
+    if (errcode != EOK) {
+        vg_ctrl->core.volume_attrs[id].size = bak_size;
+        vg_ctrl->core.volume_attrs[id].free = bak_free;
+        vg_ctrl->volume.defs[id].version = bak_def_ver;
+        vg_ctrl->core.version = bak_core_ver;
+        vg_ctrl->volume.version = bak_vol_ver;
+        DSS_SECUREC_RETURN_IF_ERROR(errcode, CM_ERROR);
+    }
+    errcode = memcpy_sp(volop_redo.def, DSS_DISK_UNIT_SIZE, &vg_ctrl->volume.defs[id], sizeof(dss_volume_def_t));
+    if (errcode != EOK) {
+        vg_ctrl->core.volume_attrs[id].size = bak_size;
+        vg_ctrl->core.volume_attrs[id].free = bak_free;
+        vg_ctrl->volume.defs[id].version = bak_def_ver;
+        vg_ctrl->core.version = bak_core_ver;
+        vg_ctrl->volume.version = bak_vol_ver;
+        DSS_SECUREC_RETURN_IF_ERROR(errcode, CM_ERROR);
+    }
+    dss_put_log(session, vg_item, DSS_RT_EXTEND_VOLUME, &volop_redo, sizeof(volop_redo));
+    return CM_SUCCESS;
+}
+
+static status_t dss_extend_volume_core(dss_session_t *session, dss_vg_info_item_t *vg_item, const char *volume_name,
+    dss_config_t *inst_cfg, bool32 *size_unchanged, uint64 *curr_size)
+{
+    if (dss_refresh_vginfo(vg_item) != CM_SUCCESS) {
+        LOG_DEBUG_ERR("[VOL][EXTV] refresh vginfo failed.");
+        return CM_ERROR;
+    }
+
+    /* Same as offline: reject ADD/REMOVE/REPLACE mid-states before changing size. */
+    if (dss_check_volume_flag(vg_item) != CM_SUCCESS) {
+        return CM_ERROR;
+    }
+
+    uint32 volume_id = dss_find_volume(vg_item, volume_name);
+    if (volume_id == CM_INVALID_ID32) {
+        DSS_THROW_ERROR(ERR_DSS_VOLUME_NOEXIST, volume_name, vg_item->vg_name);
+        return CM_ERROR;
+    }
+
+    if (dss_extend_volume_impl(session, vg_item, volume_id, volume_name, size_unchanged, curr_size) != CM_SUCCESS) {
+        return CM_ERROR;
+    }
+    if (size_unchanged != NULL && *size_unchanged) {
+        return CM_SUCCESS;
+    }
+
+    if (dss_process_redo_log(session, vg_item) != CM_SUCCESS) {
+        dss_unlock_vg_mem_and_shm(session, vg_item);
+        (void)dss_unlock_vg_storage(vg_item, vg_item->entry_path, inst_cfg);
+        LOG_RUN_ERR("[DSS] ABORT INFO: redo log process failed, errcode:%d, OS errno:%d, OS errmsg:%s.",
+            cm_get_error_code(), errno, strerror(errno));
+        cm_fync_logfile();
+        dss_exit(1);
+    }
+    return CM_SUCCESS;
+}
+
+status_t dss_extend_volume(dss_session_t *session, const char *vg_name, const char *volume_name,
+    bool32 *size_unchanged, uint64 *curr_size)
+{
+    if (size_unchanged != NULL) {
+        *size_unchanged = CM_FALSE;
+    }
+    if (curr_size != NULL) {
+        *curr_size = 0;
+    }
+
+    dss_vg_info_item_t *vg_item = dss_find_vg_item(vg_name);
+    if (vg_item == NULL) {
+        DSS_THROW_ERROR(ERR_DSS_VG_NOT_EXIST, vg_name);
+        return CM_ERROR;
+    }
+
+    dss_config_t *inst_cfg = dss_get_inst_cfg();
+    if (dss_lock_vg_storage_w(vg_item, vg_item->entry_path, inst_cfg) != CM_SUCCESS) {
+        DSS_THROW_ERROR(ERR_DSS_VG_CHECK, vg_name, "lock volume group before extend volume failed.");
+        return CM_ERROR;
+    }
+
+    dss_lock_vg_mem_and_shm_x(session, vg_item);
+    status_t status =
+        dss_extend_volume_core(session, vg_item, volume_name, inst_cfg, size_unchanged, curr_size);
+    dss_unlock_vg_mem_and_shm(session, vg_item);
+    if (status != CM_SUCCESS) {
+        (void)dss_unlock_vg_storage(vg_item, vg_item->entry_path, inst_cfg);
+        LOG_DEBUG_ERR("[VOL][EXTV] Failed to extend volume:%s in vg:%s.", volume_name, vg_name);
+        return status;
+    }
+    if (size_unchanged == NULL || !(*size_unchanged)) {
+        LOG_RUN_INF("Succeed to extend volume:%s in vg:%s.", volume_name, vg_name);
+    }
+    return dss_unlock_vg_storage(vg_item, vg_item->entry_path, inst_cfg);
+}
+
 static status_t dss_refresh_core_ctrl(dss_vg_info_item_t *vg_item)
 {
     uint64 disk_core_version;
