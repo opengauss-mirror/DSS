@@ -385,10 +385,80 @@ static status_t rb_redo_add_or_remove_volume(
 static void print_redo_add_or_remove_volume(dss_redo_entry_t *entry)
 {
     dss_redo_volop_t *data = (dss_redo_volop_t *)entry->data;
+    dss_volume_attr_t *attr = (dss_volume_attr_t *)data->attr;
     (void)printf("    redo_volop = {\n");
-    (void)printf("      attr = %s\n", data->attr);
-    (void)printf("      def = %s\n", data->def);
+    (void)printf("      op = %s\n", data->is_add ? "add" : "remove");
+    (void)printf("      volume_id = %u\n", attr->id);
+    (void)printf("      size = %llu\n", attr->size);
+    (void)printf("      hwm = %llu\n", attr->hwm);
+    (void)printf("      free = %llu\n", attr->free);
     (void)printf("      is_add = %u\n", data->is_add);
+    (void)printf("      volume_count = %u\n", data->volume_count);
+    (void)printf("      core_version = %llu\n", data->core_version);
+    (void)printf("      volume_version = %llu\n", data->volume_version);
+    (void)printf("    }\n");
+}
+
+static status_t rp_redo_extend_volume(dss_session_t *session, dss_vg_info_item_t *vg_item, dss_redo_entry_t *entry)
+{
+    errno_t errcode = 0;
+    dss_redo_volop_t *redo = (dss_redo_volop_t *)entry->data;
+    if (entry->size == 0) {
+        DSS_RETURN_IFERR2(CM_ERROR, DSS_THROW_ERROR(ERR_DSS_REDO_ILL, "invalid entry log size 0."));
+    }
+    dss_volume_attr_t *attr = (dss_volume_attr_t *)redo->attr;
+    uint32 id = attr->id;
+
+    if (vg_item->status == DSS_VG_STATUS_RECOVERY) {
+        if (dss_refresh_vginfo(vg_item) != CM_SUCCESS) {
+            DSS_RETURN_IFERR2(CM_ERROR, LOG_DEBUG_ERR("[REDO][REPLAY][EXTEND_VOLUME] refresh vginfo failed."));
+        }
+
+        CM_ASSERT(vg_item->dss_ctrl->core.volume_count == redo->volume_count);
+
+        errcode = memcpy_s(&vg_item->dss_ctrl->core.volume_attrs[id], sizeof(dss_volume_attr_t), redo->attr,
+            sizeof(dss_volume_attr_t));
+        securec_check_ret(errcode);
+        errcode = memcpy_s(
+            &vg_item->dss_ctrl->volume.defs[id], sizeof(dss_volume_def_t), redo->def, sizeof(dss_volume_def_t));
+        securec_check_ret(errcode);
+
+        LOG_RUN_INF("[REDO][REPLAY][EXTEND_VOLUME] recovery extend volume id:%u size:%llu free:%llu\n"
+                    "[before]core version:%llu, volume version:%llu, volume count:%u.\n"
+                    "[after]core version:%llu, volume version:%llu, volume count:%u.",
+            id, attr->size, attr->free, vg_item->dss_ctrl->core.version, vg_item->dss_ctrl->volume.version,
+            vg_item->dss_ctrl->core.volume_count, redo->core_version, redo->volume_version, redo->volume_count);
+
+        vg_item->dss_ctrl->core.version = redo->core_version;
+        vg_item->dss_ctrl->core.volume_count = redo->volume_count;
+        vg_item->dss_ctrl->volume.version = redo->volume_version;
+    }
+    status_t status = dss_update_volume_id_info(vg_item, id);
+    DSS_RETURN_IFERR2(status,
+        LOG_DEBUG_ERR(
+            "[REDO][REPLAY][EXTEND_VOLUME] Failed to update core ctrl and volume to disk, vg:%s.", vg_item->vg_name));
+    DSS_LOG_DEBUG_OP("[REDO][REPLAY][EXTEND_VOLUME] Succeed to replay extend volume:%u.", id);
+    return CM_SUCCESS;
+}
+
+static status_t rb_redo_extend_volume(dss_session_t *session, dss_vg_info_item_t *vg_item, dss_redo_entry_t *entry)
+{
+    bool32 remote = CM_FALSE;
+    DSS_LOG_DEBUG_OP("[REDO][ROLLBACK][EXTEND_VOLUME] rollback extend volume operate");
+    return dss_load_vg_ctrl_part(vg_item, (int64)DSS_CTRL_CORE_OFFSET, vg_item->dss_ctrl->core_data,
+        (int32)(DSS_CORE_CTRL_SIZE + DSS_VOLUME_CTRL_SIZE), &remote);
+}
+
+static void print_redo_extend_volume(dss_redo_entry_t *entry)
+{
+    dss_redo_volop_t *data = (dss_redo_volop_t *)entry->data;
+    dss_volume_attr_t *attr = (dss_volume_attr_t *)data->attr;
+    (void)printf("    redo_extend_volop = {\n");
+    (void)printf("      op = extend\n");
+    (void)printf("      volume_id = %u\n", attr->id);
+    (void)printf("      size = %llu\n", attr->size);
+    (void)printf("      hwm = %llu\n", attr->hwm);
+    (void)printf("      free = %llu\n", attr->free);
     (void)printf("      volume_count = %u\n", data->volume_count);
     (void)printf("      core_version = %llu\n", data->core_version);
     (void)printf("      volume_version = %llu\n", data->volume_version);
@@ -1910,6 +1980,7 @@ static dss_redo_handler_t g_dss_handlers[] = {
         print_redo_set_fs_aux_block_batch},
     {DSS_RT_TRUNCATE_FS_BLOCK_BATCH, rp_redo_truncate_fs_block_batch, rb_redo_truncate_fs_block_batch,
         print_redo_truncate_fs_block_batch},
+    {DSS_RT_EXTEND_VOLUME, rp_redo_extend_volume, rb_redo_extend_volume, print_redo_extend_volume},
 };
 
 static status_t dss_replay(dss_session_t *session, dss_vg_info_item_t *vg_item, dss_redo_entry_t *entry)

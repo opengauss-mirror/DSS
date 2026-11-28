@@ -50,6 +50,7 @@ const char *g_dss_error_desc[DSS_ERROR_COUNT] = {
     [ERR_DSS_VOLUME_REMOVE_NONEMPTY] = "Remove a nonempty volume %s failed",
     [ERR_DSS_VOLUME_REMOVE_SUPER_BLOCK] = "Remove super block %s failed",
     [ERR_DSS_VOLUME_REPLACE] = "Failed to replace volume %s, reason %s.",
+    [ERR_DSS_VOLUME_EXTEND] = "Failed to extend volume %s, reason %s.",
     [ERR_DSS_FILE_SEEK] = "Failed to seek file, vgid:%u, fid:%llu, offset:%lld, file size:%llu",
     [ERR_DSS_FILE_REMOVE_OPENING] = "DSS file is open",
     [ERR_DSS_FILE_REMOVE_SYSTEM] = "DSS file %s is system file",

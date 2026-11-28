@@ -915,6 +915,89 @@ static status_t adv_proc(void)
     return status;
 }
 
+static dss_args_t cmd_extv_args[] = {
+    {'g', "vg_name", CM_TRUE, CM_TRUE, dss_check_name, NULL, NULL, 0, NULL, NULL, 0},
+    {'v', "vol_path", CM_TRUE, CM_TRUE, dss_check_volume_path, NULL, NULL, 0, NULL, NULL, 0},
+    {'f', "force", CM_FALSE, CM_FALSE, NULL, NULL, NULL, 0, NULL, NULL, 0},
+    {'D', "DSS_HOME", CM_FALSE, CM_TRUE, cmd_check_dss_home, cmd_check_convert_dss_home, cmd_clean_check_convert, 0,
+        NULL, NULL, 0},
+    {'U', "UDS", CM_FALSE, CM_TRUE, cmd_check_uds, cmd_check_convert_uds_home, cmd_clean_check_convert, 0, NULL, NULL,
+        0},
+};
+static dss_args_set_t cmd_extv_args_set = {
+    cmd_extv_args,
+    sizeof(cmd_extv_args) / sizeof(dss_args_t),
+    NULL,
+};
+
+static void extv_help(const char *prog_name, int print_flag)
+{
+    (void)printf("\nUsage:%s extv <-g vg_name> <-v vol_path> [-f] [-D DSS_HOME] [-U UDS:socket_domain]\n", prog_name);
+    (void)printf("[client command]extend volume size in volume group after underlying disk enlarge\n");
+    if (print_flag == DSS_HELP_SIMPLE) {
+        return;
+    }
+    (void)printf("-g/--vg_name <vg_name>, <required>, the volume group name of the volume\n");
+    (void)printf("-v/--vol_path <vol_path>, <required>, the volume path whose size needs to be refreshed\n");
+    (void)printf("-f/--force, <optional>, extend volume offline forcibly\n");
+    (void)printf("Note: before extv, confirm the kernel already sees the new capacity,\n");
+    (void)printf("      e.g. blockdev --getsize64 <vol_path> (rescan if needed).\n");
+    help_param_dsshome();
+    help_param_uds();
+}
+
+static void extv_print_result(bool32 online, bool32 size_unchanged, uint64 curr_size, const char *vg_name,
+    const char *vol_path)
+{
+    if (size_unchanged) {
+        DSS_PRINT_INF("Warning: volume size unchanged, current size:%llu, vg_name is %s, volume path is %s.\n"
+                      "If the disk was enlarged, ensure the kernel has rescanned the device "
+                      "(e.g. blockdev --getsize64 %s) before running extv again.\n",
+            curr_size, vg_name, vol_path, vol_path);
+        return;
+    }
+    if (online) {
+        DSS_PRINT_INF("Succeed to extend volume online, vg_name is %s, volume path is %s.\n", vg_name, vol_path);
+    } else {
+        DSS_PRINT_INF("Succeed to extend volume offline, vg_name is %s, volume path is %s.\n", vg_name, vol_path);
+    }
+}
+
+static status_t extv_proc(void)
+{
+    const char *vg_name = cmd_extv_args[DSS_ARG_IDX_0].input_args;
+    const char *vol_path = cmd_extv_args[DSS_ARG_IDX_1].input_args;
+    bool32 force = cmd_extv_args[DSS_ARG_IDX_2].inputed ? CM_TRUE : CM_FALSE;
+    const char *home = cmd_extv_args[DSS_ARG_IDX_3].input_args;
+    status_t status;
+
+    if (force) {
+        status = dss_modify_volume_offline(home, vg_name, vol_path, NULL, VOLUME_MODIFY_EXTEND);
+        if (status != CM_SUCCESS) {
+            DSS_PRINT_ERROR("Failed to extend volume offline, vg_name is %s, volume path is %s.\n", vg_name, vol_path);
+        } else {
+            extv_print_result(CM_FALSE, dss_get_offline_extv_size_unchanged(), dss_get_offline_extv_curr_size(),
+                vg_name, vol_path);
+        }
+        return status;
+    }
+    const char *uds_path = cmd_extv_args[DSS_ARG_IDX_4].input_args;
+    dss_conn_t *conn = dss_get_connection_opt(uds_path);
+    if (conn == NULL) {
+        DSS_PRINT_ERROR("Failed to get uds connection.\n");
+        return CM_ERROR;
+    }
+    bool32 size_unchanged = CM_FALSE;
+    uint64 curr_size = 0;
+    status = dsscmd_extv_impl(conn, vg_name, vol_path, &size_unchanged, &curr_size);
+    if (status != CM_SUCCESS) {
+        DSS_PRINT_ERROR("Failed to extend volume online, vg_name is %s, volume path is %s.\n", vg_name, vol_path);
+    } else {
+        extv_print_result(CM_TRUE, size_unchanged, curr_size, vg_name, vol_path);
+    }
+    return status;
+}
+
 static dss_args_t cmd_mkdir_args[] = {
     {'p', "path", CM_TRUE, CM_TRUE, dss_cmd_check_device_path, cmd_check_convert_path, cmd_clean_check_convert, 0, NULL,
         NULL, 0},
@@ -4383,6 +4466,7 @@ static status_t query_hotpatch_proc(void)
 dss_admin_cmd_t g_dss_admin_cmd[] = { {"cv", cv_help, cv_proc, &cmd_cv_args_set, true},
                                       {"lsvg", lsvg_help, lsvg_proc, &cmd_lsvg_args_set, false},
                                       {"adv", adv_help, adv_proc, &cmd_adv_args_set, true},
+                                      {"extv", extv_help, extv_proc, &cmd_extv_args_set, true},
                                       {"mkdir", mkdir_help, mkdir_proc, &cmd_mkdir_args_set, true},
                                       {"touch", touch_help, touch_proc, &cmd_touch_args_set, true},
                                       {"ts", ts_help, ts_proc, &cmd_ts_args_set, false},

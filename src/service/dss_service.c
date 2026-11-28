@@ -549,6 +549,27 @@ static status_t dss_process_remove_volume(dss_session_t *session)
     return dss_remove_volume(session, vg_name, volume_name);
 }
 
+static status_t dss_process_extend_volume(dss_session_t *session)
+{
+    char *vg_name = NULL;
+    char *volume_name = NULL;
+    bool32 size_unchanged = CM_FALSE;
+    uint64 curr_size = 0;
+    dss_init_get(&session->recv_pack);
+    DSS_RETURN_IF_ERROR(dss_get_str(&session->recv_pack, &vg_name));
+    DSS_RETURN_IF_ERROR(dss_get_str(&session->recv_pack, &volume_name));
+    DSS_RETURN_IF_ERROR(dss_set_audit_resource(
+        session->audit_info.resource, DSS_AUDIT_MODIFY, "vg_name:%s, volume_name:%s", vg_name, volume_name));
+
+    status_t status = dss_extend_volume(session, vg_name, volume_name, &size_unchanged, &curr_size);
+    if (status != CM_SUCCESS) {
+        return status;
+    }
+    DSS_RETURN_IF_ERROR(dss_put_int32(&session->send_pack, (uint32)size_unchanged));
+    DSS_RETURN_IF_ERROR(dss_put_int64(&session->send_pack, (int64)curr_size));
+    return CM_SUCCESS;
+}
+
 static status_t dss_process_refresh_file(dss_session_t *session)
 {
     uint64 fid;
@@ -1391,6 +1412,7 @@ static dss_cmd_hdl_t g_dss_cmd_handle[DSS_CMD_TYPE_OFFSET(DSS_CMD_END)] = {
         CM_TRUE},
     [DSS_CMD_TYPE_OFFSET(DSS_CMD_ADD_VOLUME)] = {DSS_CMD_ADD_VOLUME, dss_process_add_volume, CM_TRUE, CM_TRUE},
     [DSS_CMD_TYPE_OFFSET(DSS_CMD_REMOVE_VOLUME)] = {DSS_CMD_REMOVE_VOLUME, dss_process_remove_volume, CM_TRUE, CM_TRUE},
+    [DSS_CMD_TYPE_OFFSET(DSS_CMD_EXTEND_VOLUME)] = {DSS_CMD_EXTEND_VOLUME, dss_process_extend_volume, CM_TRUE, CM_TRUE},
     [DSS_CMD_TYPE_OFFSET(DSS_CMD_REFRESH_VOLUME)] = {DSS_CMD_REFRESH_VOLUME, dss_process_refresh_volume,
         CM_FALSE, CM_TRUE},
     [DSS_CMD_TYPE_OFFSET(DSS_CMD_LOAD_CTRL)] = {DSS_CMD_LOAD_CTRL, dss_process_loadctrl, CM_FALSE, CM_TRUE},

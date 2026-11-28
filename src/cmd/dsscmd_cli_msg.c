@@ -31,3 +31,19 @@ status_t dsscmd_rmv_impl(dss_conn_t *conn, const char *vg_name, const char *volu
 {
     return dss_add_or_remove_volume(conn, vg_name, volume_name, DSS_CMD_REMOVE_VOLUME);
 }
+
+status_t dsscmd_extv_impl(
+    dss_conn_t *conn, const char *vg_name, const char *volume_name, bool32 *size_unchanged, uint64 *curr_size)
+{
+    dss_extend_volume_ack_t ack;
+    status_t status = dss_extend_volume_on_server(conn, vg_name, volume_name, &ack);
+    if (status == CM_SUCCESS) {
+        if (size_unchanged != NULL) {
+            *size_unchanged = ack.size_unchanged;
+        }
+        if (curr_size != NULL) {
+            *curr_size = ack.curr_size;
+        }
+    }
+    return status;
+}

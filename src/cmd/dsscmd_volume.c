@@ -337,7 +337,8 @@ static status_t dss_modify_volume_head(
             vol_head->software_version = 0;
             break;
         case VOLUME_MODIFY_REPLACE:
-        case VOLUME_MODIFY_ROLLBACK:         
+        case VOLUME_MODIFY_ROLLBACK:
+        case VOLUME_MODIFY_EXTEND:
             break;
         default:
             LOG_DEBUG_ERR("Invalid volume modify type: %u.", type);
@@ -352,19 +353,6 @@ static status_t dss_modify_volume_head(
     ret = dss_write_volume(&vg_item->volume_handle[id], 0, vol_head, DSS_DISK_UNIT_SIZE);
     dss_close_volume(&vg_item->volume_handle[id]);
     return ret;
-}
-
-static status_t dss_check_volume_flag(dss_vg_info_item_t *vg_item)
-{
-    for (uint32_t i = 0; i < DSS_MAX_VOLUMES; i++) {
-        if (vg_item->dss_ctrl->volume.defs[i].flag == VOLUME_ADD ||
-            vg_item->dss_ctrl->volume.defs[i].flag == VOLUME_REMOVE ||
-            vg_item->dss_ctrl->volume.defs[i].flag == VOLUME_REPLACE) {
-            DSS_THROW_ERROR(ERR_DSS_VG_CHECK, vg_item->vg_name, "invalid volume flag, please execute dsscmd rollback.");
-            return CM_ERROR;
-        }
-    }
-    return CM_SUCCESS;
 }
 
 static status_t dss_add_volume_inner(dss_vg_info_item_t *vg_item, const char *vol_path)
@@ -566,6 +554,114 @@ static status_t dss_replace_volume_to_disk(dss_vg_info_item_t* vg_item, const ch
     return ret;
 }
 
+static bool32 g_dss_offline_extv_size_unchanged = CM_FALSE;
+static uint64 g_dss_offline_extv_curr_size = 0;
+
+bool32 dss_get_offline_extv_size_unchanged(void)
+{
+    return g_dss_offline_extv_size_unchanged;
+}
+
+uint64 dss_get_offline_extv_curr_size(void)
+{
+    return g_dss_offline_extv_curr_size;
+}
+
+static status_t dss_extend_volume_inner(dss_vg_info_item_t *vg_item, const char *vol_path)
+{
+    g_dss_offline_extv_size_unchanged = CM_FALSE;
+    g_dss_offline_extv_curr_size = 0;
+    LOG_RUN_INF("Begin to extend volume, vg_name is %s, vol_path is %s.", vg_item->vg_name, vol_path);
+    CM_RETURN_IFERR(dss_check_volume_flag(vg_item));
+
+    uint32 id = dss_find_volume(vg_item, vol_path);
+    if (id == CM_INVALID_ID32) {
+        DSS_THROW_ERROR(ERR_DSS_VOLUME_NOEXIST, vol_path, vg_item->vg_name);
+        return CM_ERROR;
+    }
+
+    if (vg_item->volume_handle[id].handle != DSS_INVALID_HANDLE) {
+        dss_close_volume(&vg_item->volume_handle[id]);
+    }
+
+    CM_RETURN_IFERR(dss_open_volume(vol_path, NULL, DSS_CLI_OPEN_FLAG, &vg_item->volume_handle[id]));
+    uint64 new_size = dss_get_volume_size(&vg_item->volume_handle[id]);
+    dss_close_volume(&vg_item->volume_handle[id]);
+    if (new_size == DSS_INVALID_64) {
+        LOG_DEBUG_ERR("Failed to get volume size when extend volume:%s.", vol_path);
+        return CM_ERROR;
+    }
+
+    uint64 old_size = vg_item->dss_ctrl->core.volume_attrs[id].size;
+    uint64 old_free = vg_item->dss_ctrl->core.volume_attrs[id].free;
+    uint64 old_def_ver = vg_item->dss_ctrl->volume.defs[id].version;
+    uint64 old_vol_ver = vg_item->dss_ctrl->volume.version;
+    uint64 hwm = vg_item->dss_ctrl->core.volume_attrs[id].hwm;
+    if (new_size == old_size) {
+        /*
+         * Core size may already match after a prior partial success (core written,
+         * volume ctrl failed). Only treat as done after volume ctrl is persisted.
+         */
+        vg_item->dss_ctrl->volume.defs[id].version++;
+        if (dss_update_volume_ctrl(vg_item) != CM_SUCCESS) {
+            LOG_RUN_ERR(
+                "Failed to sync volume_ctrl for matched size, vg_name is %s, vol_path is %s.", vg_item->vg_name, vol_path);
+            return CM_ERROR;
+        }
+        g_dss_offline_extv_size_unchanged = CM_TRUE;
+        g_dss_offline_extv_curr_size = old_size;
+        LOG_RUN_WAR("Volume size unchanged, current size:%llu, volume ctrl synced. If the disk was enlarged, "
+                    "ensure the kernel has rescanned the device (e.g. blockdev --getsize64 %s) before retry.",
+            old_size, vol_path);
+        return CM_SUCCESS;
+    }
+    if (new_size < old_size) {
+        DSS_THROW_ERROR(ERR_DSS_VOLUME_EXTEND, vol_path, "shrink is not supported");
+        return CM_ERROR;
+    }
+    if (new_size <= hwm) {
+        DSS_THROW_ERROR(ERR_DSS_VOLUME_EXTEND, vol_path, "new size is too small");
+        return CM_ERROR;
+    }
+
+    LOG_RUN_INF("Extend volume offline, vg_name is %s, vol_path is %s, old size:%llu, new size:%llu, hwm:%llu.",
+        vg_item->vg_name, vol_path, old_size, new_size, hwm);
+    vg_item->dss_ctrl->core.volume_attrs[id].size = new_size;
+    vg_item->dss_ctrl->core.volume_attrs[id].free = new_size - hwm;
+    vg_item->dss_ctrl->volume.defs[id].version++;
+    vg_item->dss_ctrl->core.version++;
+    vg_item->dss_ctrl->volume.version++;
+
+    if (dss_update_core_ctrl_disk(vg_item) != CM_SUCCESS) {
+        vg_item->dss_ctrl->core.volume_attrs[id].size = old_size;
+        vg_item->dss_ctrl->core.volume_attrs[id].free = old_free;
+        vg_item->dss_ctrl->volume.defs[id].version = old_def_ver;
+        vg_item->dss_ctrl->volume.version = old_vol_ver;
+        LOG_RUN_ERR("Failed to update core_ctrl, vg_name is %s, vol_path is %s.", vg_item->vg_name, vol_path);
+        return CM_ERROR;
+    }
+    if (dss_update_volume_ctrl(vg_item) != CM_SUCCESS) {
+        /*
+         * Core already has new size on disk. Roll it back so a retry will not hit
+         * new_size == old_size and skip without persisting volume ctrl versions.
+         */
+        LOG_RUN_ERR("Failed to update volume_ctrl, vg_name is %s, vol_path is %s, rollback core_ctrl.",
+            vg_item->vg_name, vol_path);
+        vg_item->dss_ctrl->core.volume_attrs[id].size = old_size;
+        vg_item->dss_ctrl->core.volume_attrs[id].free = old_free;
+        vg_item->dss_ctrl->volume.defs[id].version = old_def_ver;
+        vg_item->dss_ctrl->volume.version = old_vol_ver;
+        if (dss_update_core_ctrl_disk(vg_item) != CM_SUCCESS) {
+            LOG_RUN_ERR(
+                "Failed to rollback core_ctrl after volume_ctrl failure, vg_name is %s, vol_path is %s.",
+                vg_item->vg_name, vol_path);
+        }
+        return CM_ERROR;
+    }
+    LOG_RUN_INF("End to extend volume, vg_name is %s, vol_path is %s.", vg_item->vg_name, vol_path);
+    return CM_SUCCESS;
+}
+
 static status_t dss_replace_volume_inner(
     dss_vg_info_item_t *vg_item, const char *old_vol, const char *new_vol, dss_config_t *inst_cfg)
 {
@@ -624,6 +720,9 @@ static status_t dss_modify_volume_offline_inner(dss_vg_info_item_t *vg_item, con
             if (ret != CM_SUCCESS) {
                 LOG_DEBUG_ERR("The dss ctrl of %s is invalid when rollback.", vg_item->vg_name);
             }
+            break;
+        case VOLUME_MODIFY_EXTEND:
+            ret = dss_extend_volume_inner(vg_item, old_vol);
             break;
         default:
             DSS_PRINT_ERROR("Invalid volume modify type: %u.\n", type);

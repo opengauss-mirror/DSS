@@ -29,5 +29,7 @@
 
 status_t dsscmd_adv_impl(dss_conn_t *conn, const char *vg_name, const char *volume_name);
 status_t dsscmd_rmv_impl(dss_conn_t *conn, const char *vg_name, const char *volume_name);
+status_t dsscmd_extv_impl(
+    dss_conn_t *conn, const char *vg_name, const char *volume_name, bool32 *size_unchanged, uint64 *curr_size);
 
 #endif

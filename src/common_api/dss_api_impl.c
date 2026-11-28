@@ -74,6 +74,21 @@ status_t dss_add_or_remove_volume(dss_conn_t *conn, const char *vg_name, const c
     return dss_msg_interact(conn, cmd, (void *)&send_info, NULL);
 }
 
+status_t dss_extend_volume_on_server(
+    dss_conn_t *conn, const char *vg_name, const char *volume_name, dss_extend_volume_ack_t *ack)
+{
+    DSS_RETURN_IF_ERROR(dss_check_name(vg_name));
+    DSS_RETURN_IF_ERROR(dss_check_volume_path(volume_name));
+    dss_add_or_remove_info_t send_info;
+    send_info.vg_name = vg_name;
+    send_info.volume_name = volume_name;
+    if (ack != NULL) {
+        ack->size_unchanged = CM_FALSE;
+        ack->curr_size = 0;
+    }
+    return dss_msg_interact(conn, DSS_CMD_EXTEND_VOLUME, (void *)&send_info, (void *)ack);
+}
+
 status_t dss_kick_host_sync(dss_conn_t *conn, int64 kick_hostid)
 {
     return dss_msg_interact(conn, DSS_CMD_KICKH, (void *)&kick_hostid, NULL);
@@ -2974,6 +2989,25 @@ static status_t dss_encode_add_or_remove_volume(dss_conn_t *conn, dss_packet_t *
     return CM_SUCCESS;
 }
 
+static status_t dss_decode_extend_volume(dss_packet_t *ack_pack, void *ack)
+{
+    dss_extend_volume_ack_t *info = (dss_extend_volume_ack_t *)ack;
+    int32 unchanged = 0;
+    int64 size = 0;
+    info->size_unchanged = CM_FALSE;
+    info->curr_size = 0;
+    /* Compatible with servers that do not return the optional fields. */
+    if (dss_get_int32(ack_pack, &unchanged) != CM_SUCCESS) {
+        return CM_SUCCESS;
+    }
+    if (dss_get_int64(ack_pack, &size) != CM_SUCCESS) {
+        return CM_SUCCESS;
+    }
+    info->size_unchanged = (bool32)unchanged;
+    info->curr_size = (uint64)size;
+    return CM_SUCCESS;
+}
+
 static status_t dss_encode_refresh_volume(dss_conn_t *conn, dss_packet_t *pack, void *send_info)
 {
     dss_refresh_volume_info_t *info = (dss_refresh_volume_info_t *)send_info;
@@ -3209,6 +3243,7 @@ dss_packet_proc_t g_dss_packet_proc[DSS_CMD_END] = {[DSS_CMD_MKDIR] = {dss_encod
     [DSS_CMD_ADD_VOLUME] = {dss_encode_add_or_remove_volume, NULL, "add volume"},
     [DSS_CMD_REFRESH_VOLUME] = {dss_encode_refresh_volume, NULL, "refresh volume"},
     [DSS_CMD_REMOVE_VOLUME] = {dss_encode_add_or_remove_volume, NULL, "remove volume"},
+    [DSS_CMD_EXTEND_VOLUME] = {dss_encode_add_or_remove_volume, dss_decode_extend_volume, "extend volume"},
     [DSS_CMD_KICKH] = {dss_encode_kickh, NULL, "kickh"},
     [DSS_CMD_LOAD_CTRL] = {dss_encode_load_ctrl, NULL, "load ctrl"},
     [DSS_CMD_UPDATE_WRITTEN_SIZE] = {dss_encode_update_written_size, NULL, "update written size"},

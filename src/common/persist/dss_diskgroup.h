@@ -119,6 +119,8 @@ status_t dss_lock_vg_storage_core(dss_vg_info_item_t *vg_item, const char *entry
 status_t dss_unlock_vg_storage_core(dss_vg_info_item_t *vg_item, const char *entry_path, dss_config_t *inst_cfg);
 status_t dss_add_volume(dss_session_t *session, const char *vg_name, const char *volume_name);
 status_t dss_remove_volume(dss_session_t *session, const char *vg_name, const char *volume_name);
+status_t dss_extend_volume(dss_session_t *session, const char *vg_name, const char *volume_name,
+    bool32 *size_unchanged, uint64 *curr_size);
 status_t dss_load_ctrl(dss_session_t *session, const char *vg_name, uint32 index);
 status_t dss_refresh_meta_info(dss_session_t *session);
 status_t dss_load_volume_ctrl(dss_vg_info_item_t *vg_item, dss_volume_ctrl_t *volume_ctrl);
@@ -139,6 +141,7 @@ extern dss_vg_info_t *g_vgs_info;
 #define DSS_GET_PROTOCOL_VER (g_vgs_info->volume_group[0].dss_ctrl->vg_info.proto_version)
 status_t dss_check_volume(dss_vg_info_item_t *vg_item, uint32 volumeid);
 uint32_t dss_find_volume(dss_vg_info_item_t *vg_item, const char *volume_name);
+status_t dss_check_volume_flag(dss_vg_info_item_t *vg_item);
 uint32_t dss_find_free_volume_id(const dss_vg_info_item_t *vg_item);
 status_t dss_cmp_volume_head(dss_vg_info_item_t *vg_item, const char *volume_name, uint32 id);
 status_t dss_check_lock_remain_inner(
