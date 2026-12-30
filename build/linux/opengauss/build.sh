@@ -106,7 +106,14 @@ fi
 
 declare export_api=ON
 
-export CFLAGS="-std=gnu99"
+# gcc 14 compatibility: implicit-function-declaration / implicit-int / int-conversion /
+# incompatible-pointer-types / return-mismatch became errors by default in gcc 14;
+# array-parameter / array-bounds were hardened in gcc 11 and enum-int-mismatch is
+# enabled by default since gcc 13. Downgrade them back to warnings to keep legacy code
+# building. __FILE_NAME__ is a builtin macro since gcc13 and is overridden on the
+# command line. gcc silently ignores unknown -Wno-* options, so older toolchains are
+# unaffected. The flags reach compile lines via CMAKE_C_FLAGS (init from env CFLAGS).
+export CFLAGS="-std=gnu99 -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=int-conversion -Wno-error=incompatible-pointer-types -Wno-error=return-mismatch -Wno-builtin-macro-redefined -Wno-error=array-parameter -Wno-error=array-bounds -Wno-error=enum-int-mismatch"
 
 LOCAL_PATH=${0}
 
@@ -173,7 +180,7 @@ if [ "$build_tool"x == "cmake"x ];then
     cmake_opts="-DCMAKE_BUILD_TYPE=${version_mode} -DENABLE_DSSTEST=${enable_dsstest} -DOPENGAUSS_FLAG=ON \
     -DENABLE_EXPORT_API=${export_api}"
     cmake ${cmake_opts} CMakeLists.txt
-    make all -sj 8
+    make all -k -sj 8
 else
     make clean
     make BUILD_TYPE=${version_mode} -sj 8
